@@ -1,0 +1,43 @@
+name: OpenWA availability and email reports
+
+on:
+  schedule:
+    - cron: '5,15,25,35,45,55 * * * *' # Read-only health checks, UTC
+    - cron: '30 3 * * *' # 09:00 IST morning
+    - cron: '0 12 * * *' # 17:30 IST evening
+    - cron: '30 15 * * *' # 21:00 IST rolling 24h report
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: openwa-availability
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    # Explicit opt-in. Stop automatically if this repository becomes private.
+    if: vars.OPENWA_MONITOR_ENABLED == 'true' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, same pin as repository CI
+        with:
+          persist-credentials: false
+      - name: Probe health
+        env:
+          OPENWA_MONITOR_URL: ${{ secrets.OPENWA_MONITOR_URL }}
+          OPENWA_MONITOR_API_KEY: ${{ secrets.OPENWA_MONITOR_API_KEY }}
+        run: python3 scripts/openwa_monitor.py probe
+      - name: Send report
+        if: always() && !cancelled()
+        env:
+          OPENWA_REPORT_FROM: ${{ secrets.OPENWA_REPORT_FROM }}
+          OPENWA_REPORT_TO: ${{ secrets.OPENWA_REPORT_TO }}
+          OPENWA_SMTP_APP_PASSWORD: ${{ secrets.OPENWA_SMTP_APP_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+          MONITOR_SCHEDULE: ${{ github.event.schedule }}
+          MONITOR_EVENT: ${{ github.event_name }}
+        run: python3 scripts/openwa_monitor.py report
