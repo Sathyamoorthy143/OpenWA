@@ -41,12 +41,21 @@ import { SessionLivenessWatchdog } from './session-liveness-watchdog.service';
 import { SessionErrorStore } from './session-error-store.service';
 import { SessionRestrictionStore } from './session-restriction-store.service';
 import { PresenceStore, type ChatPresence } from './presence-store.service';
-import { SessionEngineLifecycle, resolveReconnectConfig } from './session-engine-lifecycle.service';
+import {
+  SessionEngineLifecycle,
+  resolveReconnectConfig,
+  resolveMaxConcurrentSessions,
+} from './session-engine-lifecycle.service';
 import { SessionOwnershipService } from './session-ownership.service';
 import { paginate, ListOptions, resolveListWindow } from '../../common/utils/paginate';
 import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
 import { resolveFeatureFlags } from '../../config/feature-flags';
-import { IWhatsAppEngine, ChatSummary, ChatState } from '../../engine/interfaces/whatsapp-engine.interface';
+import {
+  EngineStatus,
+  IWhatsAppEngine,
+  ChatSummary,
+  ChatState,
+} from '../../engine/interfaces/whatsapp-engine.interface';
 import { createLogger } from '../../common/services/logger.service';
 import { HookManager } from '../../core/hooks';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
@@ -784,6 +793,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     return { pairingCode, status: session.status };
   }
 
+  isLocalEngineReady(id: string): boolean {
+    return this.engines.get(id)?.getStatus() === EngineStatus.READY;
+  }
+
   getEngine(id: string): IWhatsAppEngine | undefined {
     return this.engines.get(id);
   }
@@ -1008,6 +1021,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     disconnected: number;
     byStatus: Record<string, number>;
     memoryUsage: { heapUsed: number; heapTotal: number; rss: number };
+    maxConcurrentSessions?: number | null;
+    occupiedSlots?: number;
   }> {
     // Scope to the caller's allowedSessions so a session-restricted key cannot enumerate the count /
     // status distribution of sessions it has no rights to (matches the scoped GET /sessions route).
@@ -1042,6 +1057,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       ready: byStatus[SessionStatus.READY] || 0,
       disconnected: byStatus[SessionStatus.DISCONNECTED] || 0,
       byStatus,
+      // These describe this process's admission limit, not the whole cluster. Never expose the
+      // number of other running sessions to a scoped key.
+      ...(!scope
+        ? {
+            maxConcurrentSessions: resolveMaxConcurrentSessions(this.configService),
+            occupiedSlots: this.engines.activeIds().length,
+          }
+        : {}),
       memoryUsage: {
         heapUsed: Math.round(memory.heapUsed / 1024 / 1024),
         heapTotal: Math.round(memory.heapTotal / 1024 / 1024),
