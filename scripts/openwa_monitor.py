@@ -229,6 +229,28 @@ def send_mail(subject, body, smtp_factory=smtplib.SMTP_SSL):
         smtp.send_message(msg)
 
 
+def delivery_summary(url, token, get=get_json):
+    """Aggregate only. Call after writing public job summaries."""
+    if not token:
+        return ""
+    unknown = "\n\nDelivery and recovery statistics unavailable."
+    try:
+        status, data = get(origin(url) + "/api/operations/summary", {"Authorization": "Bearer " + token})
+        if status != 200 or data["version"] != 1 or not isinstance(data["messages"], dict):
+            return unknown
+        counts = [data["messages"].get(key, 0) for key in ("pending", "sent", "delivered", "read", "failed")]
+        counts += [data[key] for key in ("reconnects", "loops", "rss", "attention", "stopped")]
+        if not all(type(v) is int and 0 <= v <= 10**12 for v in counts):
+            return unknown
+        pending, sent, delivered, read, failed, reconnects, loops, rss, attention, stopped = counts
+        return ("\n\nOutgoing messages created in the last 24 hours (current status)"
+                f"\nPending {pending} | Sent only {sent} | Delivered {delivered} | Read {read} | Failed {failed}"
+                f"\nProcess RSS {rss} MiB | Reconnects since boot {reconnects} | Loop alerts {loops}"
+                f"\nSessions requiring review {attention} | Intentionally stopped {stopped}")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return unknown
+
+
 def main(mode):
     if mode == "probe":
         result = probe(os.environ.get("OPENWA_MONITOR_URL", ""),
@@ -257,6 +279,8 @@ def main(mode):
             file.write("## OpenWA monitoring\n\n" + body + "\n")
     if subject:
         try:
+            body += delivery_summary(os.environ.get("OPENWA_MONITOR_URL", ""),
+                                     os.environ.get("OPENWA_SUMMARY_TOKEN", ""))
             send_mail("[OpenWA] " + subject + (" — HEALTHY" if result.get("healthy") else " — UNHEALTHY"), body)
             print("Email report sent.")
         except (OSError, ValueError, smtplib.SMTPException):

@@ -34,6 +34,8 @@ jobs:
       - name: Send report
         if: always() && !cancelled()
         env:
+          OPENWA_MONITOR_URL: ${{ secrets.OPENWA_MONITOR_URL }}
+          OPENWA_SUMMARY_TOKEN: ${{ secrets.OPENWA_SUMMARY_TOKEN }}
           OPENWA_REPORT_FROM: ${{ secrets.OPENWA_REPORT_FROM }}
           OPENWA_REPORT_TO: ${{ secrets.OPENWA_REPORT_TO }}
           OPENWA_SMTP_APP_PASSWORD: ${{ secrets.OPENWA_SMTP_APP_PASSWORD }}

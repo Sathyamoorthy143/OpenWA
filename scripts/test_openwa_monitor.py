@@ -23,6 +23,19 @@ class MonitorTests(unittest.TestCase):
             return answers[path]
         return m.probe(self.root, "secret", get=get, sleep=lambda _: None)
 
+    def test_private_digest(self):
+        def fake(url, headers):
+            self.assertEqual(url, self.root + "/api/operations/summary")
+            self.assertEqual(headers, {"Authorization": "Bearer private"})
+            return 200, dict(version=1, messages={"read": 4, "failed": 2}, rss=215,
+                             reconnects=1, loops=0, attention=0, stopped=1, other="PII")
+        text = m.delivery_summary(self.root, "private", fake)
+        self.assertIn("Read 4 | Failed 2", text)
+        self.assertNotIn("PII", text)
+        self.assertNotIn("private", text)
+        self.assertIn("unavailable", m.delivery_summary(self.root, "private", lambda *_: (503, None)))
+        self.assertEqual(m.delivery_summary(self.root, ""), "")
+
     def test_good(self):
         self.assertTrue(self.probe()["healthy"])
 
