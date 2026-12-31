@@ -29,6 +29,7 @@ jobs:
       - name: Probe health
         env:
           OPENWA_MONITOR_URL: ${{ secrets.OPENWA_MONITOR_URL }}
+          OPENWA_SUMMARY_TOKEN: ${{ secrets.OPENWA_SUMMARY_TOKEN }}
           OPENWA_MONITOR_API_KEY: ${{ secrets.OPENWA_MONITOR_API_KEY }}
         run: python3 scripts/openwa_monitor.py probe
       - name: Send report

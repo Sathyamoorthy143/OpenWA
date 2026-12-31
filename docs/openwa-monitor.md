@@ -10,17 +10,17 @@ separate from this workflow.
 
 1. In the Render dashboard, open the OpenWA service and copy the displayed public HTTPS
    origin (the `.onrender.com` address, no path).
-2. In Render's Environment screen, locate the existing `API_MASTER_KEY`. Do not share
-   it in chat or commit it. The monitor needs access to the authenticated health and
-   session-list endpoints. On the current free profile, database-backed session auth
-   is persistent but locally created API keys may not survive a restart.
+2. On the recovery release, use a dedicated random `OPENWA_SUMMARY_TOKEN` with at
+   least 32 characters in Render and GitHub Actions. This allows only aggregate
+   monitoring. Keep the same secret at both ends. Configure it only after deploying
+   the live engine summary. Never commit it or send it in chat.
 3. In your dedicated Gmail account, enable 2-Step Verification and create a dedicated
    app password at <https://myaccount.google.com/apppasswords>. App passwords grant
    account access; prefer a dedicated sender account and revoke this password when
    discontinuing monitoring. Some Google accounts do not allow app passwords.
 4. In GitHub, open **Settings > Secrets and variables > Actions > Secrets** and add:
    - `OPENWA_MONITOR_URL`: the HTTPS origin from Render.
-   - `OPENWA_MONITOR_API_KEY`: the existing OpenWA API master key.
+   - `OPENWA_SUMMARY_TOKEN`: the dedicated monitoring credential. Existing installations without this token can still use `OPENWA_MONITOR_API_KEY` with permission to read sessions.
    - `OPENWA_REPORT_FROM`: your Gmail sender address.
    - `OPENWA_REPORT_TO`: the recipient address.
    - `OPENWA_SMTP_APP_PASSWORD`: the Gmail app password, not the account password.
@@ -46,8 +46,13 @@ emailing every ten minutes. History errors may cause extra notifications. The
 21:00 report describes the rolling prior 24 hours, not calendar-day usage.
 The workflow summary records the aggregate results of each run.
 
-Checks use GET requests to `/api/health/ready` (including both database indicators),
-`/api/health` and `/api/sessions?limit=1000`. They retry boundedly for cold starts.
+Checks use GET requests to `/api/health/ready` including both database indicators.
+With the summary token, the authenticated check reads `/api/operations/summary` and
+requires a live engine reading no more than two minutes old. Invalid credentials
+never trigger a fallback to an administrator key. Without a token, the existing
+`/api/health` and `/api/sessions?limit=1000` checks use saved session states.
+Each run records attempt and HTTP 502, 503 and 504 counts even after recovery.
+These are sampled API results. A dashboard navigation between runs can still fail.
 At least one ready session must exist. API responses, session identities, URLs and
 secrets are not written to logs or reports; the monitor reports aggregate counts.
 A ready session does not prove actual message delivery.

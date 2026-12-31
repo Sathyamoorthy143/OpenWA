@@ -57,22 +57,31 @@ def get_json(url, headers=None, timeout=8):
         return None, None
 
 
-def probe(url, key, get=get_json, sleep=time.sleep, clock=time.monotonic):
+def probe(url, key, get=get_json, sleep=time.sleep, clock=time.monotonic, token="", now=time.time):
     start = clock()
     result = {"ready": False, "authenticated": False, "sessions_checked": False,
               "session_counts": {}, "healthy": False, "reason": "Configuration missing"}
     try:
         root = origin(url)
-        if not key:
+        if not key and not token:
             raise ValueError("Missing API key")
     except (ValueError, AttributeError):
         return result
     # Cold-start recovery is bounded. Retry real checks, never spin in a background loop.
     deadline = start + 100
+    gateway_errors = {}
+    result["gateway_errors"] = gateway_errors
+
+    def request(path, headers=None):
+        status, data = get(root + path, headers) if headers else get(root + path)
+        if status in (502, 503, 504):
+            gateway_errors[str(status)] = gateway_errors.get(str(status), 0) + 1
+        return status, data
+
     for attempt in range(12):
-        result.update(ready=False, authenticated=False, sessions_checked=False,
+        result.update(attempts=attempt + 1, ready=False, authenticated=False, sessions_checked=False,
                       session_counts={}, healthy=False, reason="Readiness or database unavailable")
-        status, data = get(root + "/api/health/ready")
+        status, data = request("/api/health/ready")
         result["readiness_http"] = status
         if isinstance(data, dict):
             details = data.get("details")
@@ -81,9 +90,30 @@ def probe(url, key, get=get_json, sleep=time.sleep, clock=time.monotonic):
                 result["ready"] = (status == 200 and data.get("status") == "ok"
                                    and all(isinstance(db, dict) and db.get("status") == "up"
                                            for db in dbs))
-        if result["ready"]:
+        if result["ready"] and token:
+            # Prefer the aggregate-only credential. Never fall back to a more powerful key.
+            status, data = request("/api/operations/summary", {"Authorization": "Bearer " + token})
+            result["auth_http"] = status
+            result["reason"] = "Engine summary unavailable or token rejected"
+            if status in (401, 403, 404):
+                break
+            if status == 200 and isinstance(data, dict) and data.get("version") == 1:
+                result["authenticated"] = True
+                engines, timestamp = data.get("engineReady"), data.get("at")
+                result["reason"] = "Missing or stale live engine status"
+                if (type(engines) is int and 0 <= engines <= 100 and type(timestamp) is int
+                        and abs(int(now() * 1000) - timestamp) <= 120000):
+                    result.update(sessions_checked=True, session_counts={"live_ready": engines})
+                    if engines:
+                        result.update(healthy=True, reason="Live engine ready")
+                        break
+                    result["reason"] = "No live WhatsApp engine ready"
+                    if data.get("stopped") and not data.get("attention"):
+                        result["reason"] = "No engine ready, stopped sessions present"
+                        break
+        elif result["ready"]:
             auth = {"X-API-Key": key}
-            status, data = get(root + "/api/health", auth)
+            status, data = request("/api/health", auth)
             result["auth_http"] = status
             result["authenticated"] = (status == 200 and isinstance(data, dict)
                                        and data.get("status") == "ok"
@@ -92,7 +122,7 @@ def probe(url, key, get=get_json, sleep=time.sleep, clock=time.monotonic):
             if status in (401, 403):
                 break
             if result["authenticated"]:
-                status, rows = get(root + "/api/sessions?limit=1000", auth)
+                status, rows = request("/api/sessions?limit=1000", auth)
                 result["sessions_http"] = status
                 result["reason"] = "Session endpoint unavailable"
                 if status in (401, 403):
@@ -191,8 +221,10 @@ def make_body(result, now, stats):
              f"Reason: {result.get('reason', 'Probe did not complete')}",
              f"Application and databases ready: {bool(result.get('ready'))}",
              f"Authenticated API: {bool(result.get('authenticated'))}",
-             f"Session list checked: {bool(result.get('sessions_checked'))}",
+             f"Session status checked: {bool(result.get('sessions_checked'))}",
              "Session status totals: " + json.dumps(result.get("session_counts", {}), sort_keys=True),
+             f"Read attempts: {result.get('attempts', 'unknown')}",
+             "HTTP 502/503/504 responses including retries: " + json.dumps(result.get("gateway_errors", {}), sort_keys=True),
              f"Probe duration: {result.get('elapsed_seconds', 'unknown')} seconds", ""]
     if stats is None:
         lines.append("Previous 24h workflow history: unavailable; do not infer uptime.")
@@ -243,9 +275,11 @@ def delivery_summary(url, token, get=get_json):
         if not all(type(v) is int and 0 <= v <= 10**12 for v in counts):
             return unknown
         pending, sent, delivered, read, failed, reconnects, loops, rss, attention, stopped = counts
+        live = data.get("engineReady")
+        live = live if type(live) is int and 0 <= live <= 100 else "unknown"
         return ("\n\nOutgoing messages created in the last 24 hours (current status)"
                 f"\nPending {pending} | Sent only {sent} | Delivered {delivered} | Read {read} | Failed {failed}"
-                f"\nProcess RSS {rss} MiB | Reconnects since boot {reconnects} | Loop alerts {loops}"
+                f"\nLive ready engines {live} | Process RSS {rss} MiB | Reconnects since boot {reconnects} | Loop alerts {loops}"
                 f"\nSessions requiring review {attention} | Intentionally stopped {stopped}")
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return unknown
@@ -254,7 +288,8 @@ def delivery_summary(url, token, get=get_json):
 def main(mode):
     if mode == "probe":
         result = probe(os.environ.get("OPENWA_MONITOR_URL", ""),
-                       os.environ.get("OPENWA_MONITOR_API_KEY", ""))
+                       os.environ.get("OPENWA_MONITOR_API_KEY", ""),
+                       token=os.environ.get("OPENWA_SUMMARY_TOKEN", ""))
         RESULT.write_text(json.dumps(result), encoding="utf-8")
         # Only booleans, aggregate counts, fixed reasons, status codes and duration are logged.
         print(json.dumps(result, sort_keys=True))

@@ -64,6 +64,32 @@ class MonitorTests(unittest.TestCase):
         result = m.probe(self.root, "secret", get=lambda *_: next(replies), sleep=lambda _: None)
         self.assertTrue(result["healthy"])
 
+    def test_recovered_gateway_is_visible(self):
+        replies = iter([(502, None), (503, None), (200, self.good),
+                        (200, {"status": "ok", "version": "1"}), (200, [{"status": "ready"}])])
+        result = m.probe(self.root, "secret", get=lambda *_: next(replies), sleep=lambda _: None)
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["gateway_errors"], {"502": 1, "503": 1})
+        self.assertEqual(result["attempts"], 3)
+
+    def test_summary_checks_live_engine_without_master_key(self):
+        def run(status, data):
+            def get(url, headers=None):
+                if url.endswith("/health/ready"):
+                    self.assertIsNone(headers)
+                    return 200, self.good
+                self.assertEqual(url, self.root + "/api/operations/summary")
+                self.assertEqual(headers, {"Authorization": "Bearer private"})
+                return status, data
+            result = m.probe(self.root, "", get, sleep=lambda _: None, token="private", now=lambda: 900)
+            self.assertNotIn("private", str(result))
+            return result
+        valid = {"at": 900000, "engineReady": 1, "version": 1, "ready": 1}
+        self.assertTrue(run(200, valid)["healthy"])
+        for modified in ({"engineReady": 0}, {"engineReady": True}, {"at": 1}, {"engineReady": None}):
+            self.assertFalse(run(200, {**valid, **modified})["healthy"])
+        self.assertEqual(run(403, None)["attempts"], 1)
+
     def test_alert_deduplication(self):
         self.assertIn("Failure alert", m.mail_reason(False, True, False, "", "schedule"))
         self.assertEqual("", m.mail_reason(False, False, False, "", "schedule"))
